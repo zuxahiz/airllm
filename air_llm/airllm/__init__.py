@@ -24,6 +24,7 @@ else:
 
     for _name, _module in (
         ("AirLLMLlama2", ".airllm"),
+        ("AirLLMLlamaCuda", ".airllm_llama_cuda"),
         ("AirLLMChatGLM", ".airllm_chatglm"),
         ("AirLLMQWen", ".airllm_qwen"),
         ("AirLLMQWen2", ".airllm_qwen2"),
