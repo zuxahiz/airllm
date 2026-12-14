@@ -15,7 +15,7 @@ Mistral checkpoints all use.
 Usage::
 
     from airllm import AirLLMLlamaCuda
-    model = AirLLMLlamaCuda("Qwen/Qwen3-0.6B")
+    model = AirLLMLlamaCuda("Qwen/Qwen3.5-0.8B")
     print(model.generate(tokenizer(input_text, return_tensors="pt")["input_ids"],
                          max_new_tokens=64))
 """
@@ -66,13 +66,17 @@ def get_model_args_from_config(config):
 
 
 class RMSNorm(nn.Module):
-    def __init__(self, dims: int, eps: float = 1e-5):
+    def __init__(self, dims: int, eps: float = 1e-5, zero_centered: bool = False):
         super().__init__()
-        self.weight = nn.Parameter(torch.empty(dims), requires_grad=False)
+        # Qwen3.5 norms are zero-centered: scale by (1 + w) with w init 0 (Llama/Qwen3 use w init 1).
+        self.zero_centered = zero_centered
+        self.weight = nn.Parameter(torch.zeros(dims) if zero_centered else torch.ones(dims), requires_grad=False)
         self.eps = eps
 
     def forward(self, x):
         normed = x.float() * torch.rsqrt(x.float().pow(2).mean(-1, keepdims=True) + self.eps)
+        if self.zero_centered:
+            return (1.0 + self.weight) * normed.to(x.dtype)
         return self.weight * normed.to(x.dtype)
 
 
@@ -82,19 +86,28 @@ def _rotate_half(x):
 
 
 class RotaryEmbedding(nn.Module):
-    """HF non-traditional rotary embedding (matches the ``rope_traditional=False`` MLX port)."""
+    """HF non-traditional rotary embedding (matches the ``rope_traditional=False`` MLX port).
+    ``rope_dim < head_dim`` rotates only the first ``rope_dim`` dims and passes the rest
+    through (Qwen3.5's ``partial_rotary_factor``); the default is full-dim rotation."""
 
-    def __init__(self, head_dim: int, theta: float):
+    def __init__(self, head_dim: int, theta: float, rope_dim: int | None = None):
         super().__init__()
-        inv_freq = 1.0 / (theta ** (torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim))
+        rope_dim = head_dim if rope_dim is None else rope_dim
+        assert head_dim % rope_dim == 0, f"rope_dim={rope_dim} must divide head_dim={head_dim}"
+        inv_freq = 1.0 / (theta ** (torch.arange(0, rope_dim, 2, dtype=torch.float32) / rope_dim))
         self.register_buffer("inv_freq", inv_freq, persistent=False)
+        self.rope_dim = rope_dim
 
     def forward(self, x, offset=0):
         # x: (B, H, L, D)
         t = torch.arange(offset, offset + x.shape[2], device=x.device, dtype=self.inv_freq.dtype)
         emb = torch.cat((freqs := torch.outer(t, self.inv_freq), freqs), dim=-1).to(x.dtype)
         cos, sin = emb[None, None], emb[None, None]
-        return x * cos.cos() + _rotate_half(x) * sin.sin()
+        xd = x[..., : self.rope_dim]
+        rotated = xd * cos.cos() + _rotate_half(xd) * sin.sin()
+        if self.rope_dim == x.shape[-1]:
+            return rotated
+        return torch.cat((rotated, x[..., self.rope_dim:]), dim=-1)
 
 
 def _zero_bias_linear(in_features, out_features):

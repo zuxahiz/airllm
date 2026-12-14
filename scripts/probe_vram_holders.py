@@ -7,7 +7,7 @@ import torch
 from transformers import AutoTokenizer
 from airllm import AirLLMLlamaCuda
 
-MODEL = os.path.expanduser(os.environ.get("TEST_MODEL", "Qwen/Qwen3-0.6B"))
+MODEL = os.path.expanduser(os.environ.get("TEST_MODEL", "Qwen/Qwen3.5-0.8B"))
 N_STEPS = int(os.environ.get("N_STEPS", "3"))
 
 tokenizer = AutoTokenizer.from_pretrained(MODEL)
