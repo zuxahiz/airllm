@@ -15,7 +15,7 @@ Mistral checkpoints all use.
 Usage::
 
     from airllm import AirLLMLlamaCuda
-    model = AirLLMLlamaCuda("Qwen/Qwen3.5-0.8B")
+    model = AirLLMLlamaCuda("Qwen/Qwen3-0.6B")
     print(model.generate(tokenizer(input_text, return_tensors="pt")["input_ids"],
                          max_new_tokens=64))
 """

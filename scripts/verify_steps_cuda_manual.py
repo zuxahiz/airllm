@@ -15,7 +15,7 @@ import airllm.airllm_llama_cuda as mc
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from airllm import AirLLMLlamaCuda
 
-MODEL = os.path.expanduser(os.environ.get("TEST_MODEL", "Qwen/Qwen3.5-0.8B"))
+MODEL = os.path.expanduser(os.environ.get("TEST_MODEL", "Qwen/Qwen3-0.6B"))
 N_TOK = int(os.environ.get("N_TOKENS", "32"))
 
 proc = psutil.Process()
@@ -70,16 +70,16 @@ print(f"step2 decode-1 logits : {logits_diff(captured[1], ref_l1)}")
 print(f"tok1 manual={tok1.item()} ref-argmax={ref_l0.argmax().item()} | "
       f"tok2 manual={tok2.item()} ref-argmax={ref_l1.argmax().item()}")
 
-# ---- step 3: full 32-token greedy comparison
+# ---- step 3: full N_TOK-token greedy comparison
 with torch.no_grad():
     ref_ids = ref.generate(ids.cuda(), max_new_tokens=N_TOK, do_sample=False)[0]
+    ref_text = tokenizer.decode(ref_ids[ids.shape[-1]:])
 manual_out = model.generate(ids, max_new_tokens=N_TOK)
-manual_ids = tokenizer(manual_out, return_tensors="pt")["input_ids"][0]
-suffix_ref = ref_ids[ids.shape[-1]:]
-suffix_man = manual_ids[ids.shape[-1]:]
-L = min(len(suffix_ref), len(suffix_man))
-mm = next((i for i in range(L) if suffix_ref[i].item() != suffix_man[i].item()), None)
+# compare generated text (re-encoding prompt+text would re-tokenize the boundary)
+mm = next((i for i in range(min(len(ref_text), len(manual_out))) if ref_text[i] != manual_out[i]),
+          None if len(ref_text) == len(manual_out) else min(len(ref_text), len(manual_out)))
 print(f"step3 {N_TOK}-token sequence: "
-      f"{'OK, all identical' if mm is None else f'FIRST MISMATCH at token {mm}'}")
+      f"{'OK, all identical' if mm is None else f'FIRST MISMATCH at char {mm}'}")
+print(f"ref   : {ref_text!r}")
 print(f"manual: {manual_out!r}")
 snap("final           ")
