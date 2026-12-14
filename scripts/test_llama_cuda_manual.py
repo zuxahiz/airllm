@@ -15,7 +15,7 @@ os.environ.setdefault("HF_HUB_OFFLINE", "0")
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from airllm import AirLLMLlamaCuda
 
-MODEL = os.environ.get("TEST_MODEL", "Qwen/Qwen2-0.5B")
+MODEL = os.path.expanduser(os.environ.get("TEST_MODEL", "Qwen/Qwen3-0.6B"))
 MAX_NEW = int(os.environ.get("TEST_MAX_NEW", "32"))
 
 tokenizer = AutoTokenizer.from_pretrained(MODEL)

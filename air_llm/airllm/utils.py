@@ -613,13 +613,29 @@ def split_and_save_layers(checkpoint_path, layer_shards_saving_path=None, splitt
             f"model.safetensors(.index.json) or pytorch_model.bin(.index.json).")
 
     if layer_names is None:
-        n_layers = len(set([int(k.split('.')[2]) for k in index.keys() if 'model.layers' in k]))
+        # Derive the module layout from the checkpoint's actual tensor keys instead of
+        # assuming Llama-style names: the decoder owns the '<prefix>.layers.<i>.' tree with
+        # the most layer indices (so auxiliary single-layer heads like an MTP 'mtp.layers.0'
+        # fall through to the non-layer grouping below), and every remaining key is grouped
+        # by its parent module (the key minus the trailing parameter name):
+        # 'model.embed_tokens.weight' -> 'model.embed_tokens.', 'lm_head.weight' -> 'lm_head.'.
+        prefix_layers = defaultdict(set)
+        for k in index:
+            m = re.match(r'^(?P<prefix>.+)\.layers\.(?P<i>\d+)\.', k)
+            if m:
+                prefix_layers[m['prefix']].add(int(m['i']))
+        if prefix_layers:
+            prefix, idxs = max(prefix_layers.items(), key=lambda kv: len(kv[1]))
+            layer_prefix = f'{prefix}.layers.'
+            n_layers = max(idxs) + 1
+            layers = [f'{layer_prefix}{i}.' for i in range(n_layers)]
+        else:
+            layer_prefix = ''
+            layers = []
+        layers += sorted({k.rsplit('.', 1)[0] + '.' for k in index
+                          if not layer_prefix or not k.startswith(layer_prefix)})
     else:
         n_layers = len(set([int(k[len(layer_names['layer_prefix']):].split('.')[1]) for k in index.keys() if layer_names['layer_prefix'] in k]))
-
-    if layer_names is None:
-        layers = ['model.embed_tokens.'] + [f'model.layers.{i}.' for i in range(n_layers)] + ['model.norm.', 'lm_head.']
-    else:
         layers = [layer_names['embed']] + [f'{layer_names["layer_prefix"]}.{i}' for i in range(n_layers)] + [layer_names['norm'], layer_names['lm_head']]
 
         if 'rotary_pos_emb' in layer_names:
@@ -630,6 +646,18 @@ def split_and_save_layers(checkpoint_path, layer_shards_saving_path=None, splitt
         layers = layers + list(layer_names.get('resident', []))
         layers = layers + cpu_resident_module_names(layer_names, index.keys())
         layers = [l + "." for l in layers]
+
+    # Tied-embedding checkpoints store lm_head as a redundant copy of embed_tokens (the config
+    # says tie, the file keeps both). The streaming loaders re-tie lm_head to the embed at
+    # runtime, so skip writing an lm_head shard.
+    cfg_file = checkpoint_path / 'config.json'
+    if os.path.exists(cfg_file):
+        with open(cfg_file) as f:
+            cfg = json.load(f)
+        tied = bool(cfg.get('tie_word_embeddings')
+                    or (cfg.get('text_config') or {}).get('tie_word_embeddings'))
+        if tied:
+            layers = [l for l in layers if not l[:-1].endswith('lm_head')]
 
     # Drop layers that have no weights in the checkpoint. This happens for tied embeddings,
     # where lm_head shares storage with embed_tokens and has no entry of its own. Without this we

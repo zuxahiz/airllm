@@ -15,7 +15,7 @@ import airllm.airllm_llama_cuda as mc
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from airllm import AirLLMLlamaCuda
 
-MODEL = os.environ.get("TEST_MODEL", "~/Qwen2-0.5B/")
+MODEL = os.path.expanduser(os.environ.get("TEST_MODEL", "Qwen/Qwen3-0.6B"))
 N_TOK = int(os.environ.get("N_TOKENS", "32"))
 
 proc = psutil.Process()

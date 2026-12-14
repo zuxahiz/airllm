@@ -15,7 +15,7 @@ Mistral checkpoints all use.
 Usage::
 
     from airllm import AirLLMLlamaCuda
-    model = AirLLMLlamaCuda("Qwen/Qwen2-0.5B")
+    model = AirLLMLlamaCuda("Qwen/Qwen3-0.6B")
     print(model.generate(tokenizer(input_text, return_tensors="pt")["input_ids"],
                          max_new_tokens=64))
 """
@@ -100,8 +100,8 @@ class RotaryEmbedding(nn.Module):
 def _zero_bias_linear(in_features, out_features):
     """Linear with a bias that is zero unless the checkpoint provides one.
 
-    Qwen2's sub-3B checkpoints ship attention biases (``attention_bias: true``), Llama does
-    not. Zero-init makes the two cases numerically identical when the shard has no bias.
+    Qwen2's sub-3B checkpoints ship attention biases (``attention_bias: true``); Llama and
+    Qwen3 do not. Zero-init makes the two cases numerically identical when the shard has no bias.
     """
     lin = nn.Linear(in_features, out_features, bias=True)
     nn.init.zeros_(lin.bias)
@@ -122,6 +122,11 @@ class Attention(nn.Module):
         self.k_proj = _zero_bias_linear(args.dim, args.n_kv_heads * args.head_dim)
         self.v_proj = _zero_bias_linear(args.dim, args.n_kv_heads * args.head_dim)
         self.o_proj = _zero_bias_linear(args.n_heads * args.head_dim, args.dim)
+        # Qwen3 checkpoints carry per-head RMSNorm on q/k (Llama/Qwen2 have none).
+        # Default to identity; the flag is flipped when the shard provides the weights.
+        self.has_qk_norm = False
+        self.q_norm = nn.Parameter(torch.ones(args.head_dim), requires_grad=False)
+        self.k_norm = nn.Parameter(torch.ones(args.head_dim), requires_grad=False)
         self.rope = RotaryEmbedding(args.head_dim, args.rope_theta)
 
     def forward(self, x, kv_cache=None):
@@ -129,6 +134,12 @@ class Attention(nn.Module):
         q = self.q_proj(x).view(B, L, self.n_heads, self.head_dim).transpose(1, 2)
         k = self.k_proj(x).view(B, L, self.n_kv_heads, self.head_dim).transpose(1, 2)
         v = self.v_proj(x).view(B, L, self.n_kv_heads, self.head_dim).transpose(1, 2)
+
+        # Qwen3-style per-head RMSNorm on q/k, applied before RoPE (fp32 math, cast back).
+        if self.has_qk_norm:
+            qf, kf = q.float(), k.float()
+            q = (qf * torch.rsqrt(qf.pow(2).mean(-1, keepdims=True) + 1e-6) * self.q_norm).to(q.dtype)
+            k = (kf * torch.rsqrt(kf.pow(2).mean(-1, keepdims=True) + 1e-6) * self.k_norm).to(k.dtype)
 
         offset = kv_cache[0].shape[2] if kv_cache is not None else 0
         q, k = self.rope(q, offset), self.rope(k, offset)
@@ -182,6 +193,8 @@ _LAYER_WEIGHT_MAP = {
     "self_attn.k_proj.bias": "attention.k_proj.bias",
     "self_attn.v_proj.bias": "attention.v_proj.bias",
     "self_attn.o_proj.bias": "attention.o_proj.bias",
+    "self_attn.q_norm.weight": "attention.q_norm",
+    "self_attn.k_norm.weight": "attention.k_norm",
     "mlp.gate_proj.weight": "feed_forward.gate.weight",
     "mlp.up_proj.weight": "feed_forward.up.weight",
     "mlp.down_proj.weight": "feed_forward.down.weight",
@@ -302,6 +315,8 @@ class AirLLMLlamaCuda:
                     print(f"warning: {layer_name}: unexpected weight '{key}' ignored")
                     continue
                 _set_weight(block, path, value, self.device, self.dtype)
+                if path in ("attention.q_norm", "attention.k_norm"):
+                    block.attention.has_qk_norm = True
         finally:
             del state_dict
         return block
